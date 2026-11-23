@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULTS, classify, prepare, score, summarize } from "../web/model.js";
+import {
+  DEFAULTS,
+  SCENARIOS,
+  classify,
+  prepare,
+  score,
+  summarize,
+} from "../web/model.js";
 
 const base = {
   id: 1,
@@ -142,4 +149,16 @@ test("exposure sums only historical merges and the counterfactual excludes held 
   closeTo(summary.governed, 1 / 3);
   assert.equal(summary.held, 1);
   assert.equal(summary.series.length, 4);
+});
+
+test("teaching scenarios change the score and admission of governance-heavy merges", () => {
+  const record = prepare([{ ...base, title: "Terraform regression" }])[0];
+  const speed = score(record, SCENARIOS.speed.parameters);
+  const governance = score(record, SCENARIOS.governance.parameters);
+  const balanced = score(record, SCENARIOS.balanced.parameters);
+  assert.equal(speed.held, false);
+  assert.equal(governance.held, true);
+  assert.ok(governance.penalty > speed.penalty);
+  assert.ok(summarize([speed]).governed > summarize([governance]).governed);
+  closeTo(balanced.penalty, score(record).penalty);
 });

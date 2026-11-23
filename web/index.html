@@ -190,6 +190,9 @@
                   disabled
                 /><span id="position">0 / 0</span>
               </div>
+              <button class="button secondary small" id="next-window" disabled>
+                Next PRs →
+              </button>
               <label class="speed-label" for="speed"
                 >Speed
                 <select id="speed">
@@ -201,6 +204,34 @@
                 </select></label
               >
             </div>
+          </section>
+
+          <section class="panel chart-panel" aria-labelledby="penalty-title">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">PER-PR ASSESSMENT</p>
+                <h2 id="penalty-title">P(M) over time</h2>
+              </div>
+              <strong class="chart-saving" id="latest-penalty"
+                >0.000 <small>latest PR</small></strong
+              >
+            </div>
+            <div class="chart-legend">
+              <span><i class="dot teal"></i> Data-plane</span
+              ><span><i class="dot orange"></i> Control-plane</span
+              ><span id="penalty-policy-status">Review threshold 0.60</span>
+            </div>
+            <div
+              id="penalty-chart"
+              class="chart"
+              tabindex="0"
+              role="img"
+              aria-label="Joint penalty P(M) for each replayed PR by creation time"
+            ></div>
+            <p class="chart-caption">
+              Each point is one PR’s joint penalty at its creation time. Hover
+              for scores or select a point to inspect the PR.
+            </p>
           </section>
 
           <section class="panel chart-panel" aria-labelledby="chart-title">
@@ -245,7 +276,7 @@
           <div class="formula">
             <span>P(M)</span> = ω₁ C<sub>exec</sub> + ω₂ R<sub>gov</sub>
           </div>
-          <div class="parameter">
+          <div class="parameter" data-parameter-help="weight">
             <div class="label-row">
               <label for="weight">Governance weight <span>ω₂</span></label
               ><output id="weight-value" for="weight">0.60</output>
@@ -266,7 +297,7 @@
               sum to 1.
             </p>
           </div>
-          <div class="parameter">
+          <div class="parameter" data-parameter-help="kappa">
             <div class="label-row">
               <label for="kappa">Structural premium <span>κ</span></label
               ><output id="kappa-value" for="kappa">0.25</output>
@@ -281,7 +312,7 @@
             />
             <p>Additional risk for every control-plane change.</p>
           </div>
-          <div class="policy-box">
+          <div class="policy-box" data-parameter-help="gate">
             <div class="label-row">
               <label for="gate">Human approval policy</label
               ><input id="gate" type="checkbox" role="switch" checked />
@@ -290,11 +321,18 @@
               Hold control-plane PRs and PRs at or above the penalty threshold.
             </p>
             <div class="label-row">
-              <label for="threshold">Penalty threshold</label
-              ><output id="threshold-value" for="threshold">0.60</output>
+              <label for="threshold" data-parameter-help="threshold"
+                >Penalty threshold</label
+              ><output
+                id="threshold-value"
+                for="threshold"
+                data-parameter-help="threshold"
+                >0.60</output
+              >
             </div>
             <input
               id="threshold"
+              data-parameter-help="threshold"
               type="range"
               min="0"
               max="1"
@@ -418,12 +456,20 @@
         placeholder="Search owner or repository name"
         autocomplete="off"
       />
+      <div class="repository-sort">
+        <label for="repository-sort">Sort repositories</label
+        ><select id="repository-sort">
+          <option value="prs_desc">Most PRs first</option>
+          <option value="prs_asc">Fewest PRs first</option>
+          <option value="name">Name A–Z</option>
+        </select>
+      </div>
       <button
         class="repository-choice all-repositories"
         id="all-repositories"
         data-repository=""
       >
-        All repositories <span>Combined model</span>
+        All repositories <span id="all-repositories-count">Combined model</span>
       </button>
       <p id="repository-results-status" role="status" class="help"></p>
       <ul class="repository-list" id="repository-list"></ul>
@@ -472,15 +518,21 @@
               <option value="500">500 PRs</option>
               <option value="1000">1,000 PRs</option>
               <option value="2000">2,000 PRs</option>
+              <option value="all">Entire AIDev release</option>
             </select>
           </div>
         </div>
         <p class="help">
           Windows follow Parquet storage order, then replay by creation time.
           Starting rows apply within the selected repository, or the whole
-          release when All repositories is selected.
+          release when All repositories is selected. Entire AIDev release saves
+          every PR to the local cache. Use Next PRs to move through replay pages
+          from that complete download.
         </p>
         <div id="data-provenance" class="provenance">No window loaded.</div>
+        <a id="dataset-download-link" class="button secondary small" hidden
+          >Save complete Parquet file ↓</a
+        >
         <div class="dialog-actions">
           <button type="button" class="button secondary" id="refresh">
             ↻ Check for releases</button
@@ -515,6 +567,13 @@
             >Who Changed the AI Agent’s Rules? ↗</a
           >
         </p>
+        <h3>Choose parameters for your goal</h3>
+        <p>
+          These examples change how the model weighs cost and governance, and
+          which historical merges require review. The replay speed control sets
+          the animation pace.
+        </p>
+        <div id="framework-scenarios" class="framework-scenarios"></div>
         <h3>Authority scope</h3>
         <p>
           A strong indicator in the PR title or body, or two distinct weak
@@ -590,5 +649,11 @@
       </div>
       <div id="pr-detail"></div>
     </dialog>
+    <div
+      id="parameter-tooltip"
+      class="parameter-tooltip"
+      role="tooltip"
+      hidden
+    ></div>
   </body>
 </html>

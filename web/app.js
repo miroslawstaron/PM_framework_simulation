@@ -1,5 +1,7 @@
 import {
   DEFAULTS,
+  SCENARIOS,
+  PARAMETER_HELP,
   STRONG,
   WEAK,
   FAILURE,
@@ -22,11 +24,17 @@ const state = {
   scope: "all",
   agent: "all",
   repository: null,
+  // A model belongs to one immutable release and repository selection. Keep
+  // independent settings in memory when the user switches between those models.
   modelSettings: new Map(),
   page: 0,
 };
 const number = (value) => Number(value).toFixed(3);
 const integer = (value) => Number(value).toLocaleString("en-US");
+const formatBytes = (value) =>
+  value >= 1e9
+    ? `${(value / 1e9).toFixed(2)} GB`
+    : `${(value / 1e6).toFixed(1)} MB`;
 const escape = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -99,6 +107,17 @@ async function refreshCatalog() {
   }
 }
 
+async function pollJob(path, onProgress = () => {}) {
+  let result;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    result = await api(path);
+    onProgress(result);
+  } while (result.status === "loading");
+  if (result.status === "error") throw new Error(result.message);
+  return result.data;
+}
+
 async function loadWindow(
   event,
   repository = state.repository,
@@ -120,30 +139,48 @@ async function loadWindow(
   );
   render();
   try {
+    const entireRelease = $("limit").value === "all";
+    if (entireRelease) {
+      const download = await api("/api/datasets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: source.revision }),
+      });
+      await pollJob(`/api/datasets/${download.job_id}`, (progress) => {
+        const downloaded = progress.downloaded_bytes || 0;
+        const total = progress.total_bytes || 0;
+        const amount = total
+          ? `${((downloaded / total) * 100).toFixed(1)}% · ${formatBytes(downloaded)} / ${formatBytes(total)}`
+          : formatBytes(downloaded);
+        notice(
+          `Downloading entire ${source.label} · ${amount}. The complete release is being saved to the local cache.`,
+        );
+      });
+      notice(
+        `Complete ${source.label} cached. Preparing a replay page from the local dataset…`,
+      );
+    }
     const job = await api("/api/windows", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         revision: source.revision,
         offset: Number($("offset").value),
-        limit: Number($("limit").value),
+        limit: entireRelease ? 2000 : Number($("limit").value),
         repository,
       }),
     });
-    let result;
-    do {
-      await new Promise((resolve) => setTimeout(resolve, 750));
-      result = await api(`/api/windows/${job.job_id}`);
-    } while (result.status === "loading");
-    if (result.status === "error") throw new Error(result.message);
+    const data = await pollJob(`/api/windows/${job.job_id}`);
+    // Commit the new selection after the download succeeds so a failed request
+    // leaves the previous replay and its model settings available.
     if (state.payload) {
       state.modelSettings.set(modelKey(), { ...state.parameters });
     }
-    state.payload = { ...result.data, label: source.label };
+    state.payload = { ...data, label: source.label };
     state.repository = repository;
     state.parameters = { ...(state.modelSettings.get(modelKey()) || DEFAULTS) };
     syncParameterInputs();
-    state.prepared = prepare(result.data.rows);
+    state.prepared = prepare(data.rows);
     state.scope = "all";
     state.agent = "all";
     $("agent").replaceChildren(
@@ -156,16 +193,18 @@ async function loadWindow(
     rescore();
     state.cursor = Math.min(4, state.records.length);
     state.page = 0;
-    const end = result.data.offset + result.data.rows.length;
-    const matched = result.data.matched_total ?? result.data.total;
+    const end = data.offset + data.rows.length;
+    const matched = data.matched_total ?? data.total;
     const rowLabel = repository ? `${repository} rows` : "source rows";
     notice(
-      result.data.rows.length
-        ? `${result.data.cached ? "Opened from local cache" : "Downloaded and cached"} · ${integer(result.data.rows.length)} real PRs · ${rowLabel} ${integer(result.data.offset)}–${integer(end - 1)} of ${integer(matched)}. Four-stage preview ready.`
-        : `No PRs at starting row ${integer(result.data.offset)}. ${repository || "This release"} contains ${integer(matched)} PRs. Choose another repository or starting row.`,
+      data.rows.length
+        ? `${data.dataset_cached ? "Entire release cached · " : ""}${data.cached ? "Opened from local cache" : "Downloaded and cached"} · ${integer(data.rows.length)} real PRs · ${rowLabel} ${integer(data.offset)}–${integer(end - 1)} of ${integer(matched)}. Four-stage preview ready.`
+        : `No PRs at starting row ${integer(data.offset)}. ${repository || "This release"} contains ${integer(matched)} PRs. Choose another repository or starting row.`,
     );
     $("data-provenance").innerHTML =
-      `<b>${escape(source.label)}</b> · ${integer(result.data.total)} source PRs<code>${escape(result.data.revision)}</code>${escape(repository || "All repositories")} · ${integer(matched)} matching PRs<br>Rows ${integer(result.data.offset)}–${integer(Math.max(result.data.offset, end - 1))} · ${integer(result.data.rows.length)} cached records<br>Downloaded ${escape(new Date(result.data.downloaded_at).toLocaleString())}<br>AIDev by Hao Li and collaborators · CC BY 4.0`;
+      `<b>${escape(source.label)}</b> · ${integer(data.total)} source PRs<code>${escape(data.revision)}</code>${data.dataset_cached ? "Complete release saved locally<br>" : ""}${escape(repository || "All repositories")} · ${integer(matched)} matching PRs<br>Rows ${integer(data.offset)}–${integer(Math.max(data.offset, end - 1))} · ${integer(data.rows.length)} replay records<br>Downloaded ${escape(new Date(data.downloaded_at).toLocaleString())}<br>AIDev by Hao Li and collaborators · CC BY 4.0`;
+    $("dataset-download-link").hidden = !data.dataset_cached;
+    $("dataset-download-link").href = `/api/datasets/${data.revision}/file`;
   } catch (error) {
     notice(error.message, true, () => loadWindow(null, repository, source));
   } finally {
@@ -192,10 +231,12 @@ let repositorySearchTimer;
 let repositoryRequest = 0;
 
 async function searchRepositories() {
+  // Search, sorting and pagination can finish out of order. A request version
+  // prevents older responses from replacing the user's newest result list.
   const request = ++repositoryRequest;
   const revision = state.payload.revision;
   $("repository-results-status").textContent =
-    "Loading repositories. The first load downloads and caches the release’s repository list…";
+    "Loading repositories and PR counts. The first load counts PRs across the release and caches the results…";
   $("repository-list").replaceChildren();
   $("repository-retry").hidden = true;
   $("repository-range").textContent = "";
@@ -205,6 +246,7 @@ async function searchRepositories() {
     revision,
     query: $("repository-search").value,
     offset: repositoryPage * 50,
+    sort: $("repository-sort").value,
   });
   try {
     const result = await api(`/api/repositories?${parameters}`);
@@ -213,10 +255,16 @@ async function searchRepositories() {
     $("repository-results-status").textContent = result.total
       ? `${integer(result.total)} matching repositories in ${state.payload.label}`
       : "No repositories match this search.";
-    $("repository-list").innerHTML = result.repositories
+    // Accept the earlier name-only API during an application update as well.
+    const repositories = result.repositories.map((repository) =>
+      typeof repository === "string"
+        ? { name: repository, pr_count: null }
+        : repository,
+    );
+    $("repository-list").innerHTML = repositories
       .map(
-        (name) =>
-          `<li><button class="repository-choice" data-repository="${escape(name)}" aria-pressed="${state.repository?.toLowerCase() === name.toLowerCase()}">${escape(name)}</button></li>`,
+        ({ name, pr_count }) =>
+          `<li><button class="repository-choice" data-repository="${escape(name)}" aria-pressed="${state.repository?.toLowerCase() === name.toLowerCase()}"><span class="repository-choice-name">${escape(name)}</span><span class="repository-count">${Number.isInteger(pr_count) ? `${integer(pr_count)} ${pr_count === 1 ? "PR" : "PRs"}` : "Count unavailable"}</span></button></li>`,
       )
       .join("");
     $("repository-range").textContent = result.total
@@ -316,6 +364,9 @@ function render() {
   $("model-scope").title = repositoryLabel;
   $("repository-button").disabled = state.busy || !state.payload;
   $("all-repositories").setAttribute("aria-pressed", String(!state.repository));
+  $("all-repositories-count").textContent = state.payload
+    ? `Combined model · ${integer(state.payload.total)} PRs`
+    : "Combined model";
   $("repository-context").textContent = state.payload
     ? `${integer(state.payload.matched_total ?? state.payload.total)} ${state.repository ? "repository" : "release"} PRs · ${integer(state.payload.rows.length)} loaded · Model settings retained per repository in this session`
     : "Choose a repository to replay and tune its model.";
@@ -340,6 +391,12 @@ function render() {
   $("play").disabled = disabled;
   $("step").disabled = disabled || state.cursor >= state.records.length;
   $("reset").disabled = disabled || state.cursor === 0;
+  $("next-window").disabled =
+    state.busy ||
+    !state.payload ||
+    !state.payload.rows.length ||
+    state.payload.offset + state.payload.rows.length >=
+      (state.payload.matched_total ?? state.payload.total);
   $("seek").disabled = disabled;
   $("export").disabled = !seen.length;
   $("seek").max = state.records.length;
@@ -377,8 +434,92 @@ function render() {
         ? "No matching PRs in this window. Adjust the filters or load another window."
         : "Load an AIDev window to begin the replay.";
   renderChart(summary.series);
+  renderPenaltyChart(seen);
   renderLedger(seen);
   renderParameters();
+}
+
+function renderPenaltyChart(records) {
+  const element = $("penalty-chart");
+  const width = Math.max(320, element.clientWidth);
+  const height = 183;
+  const left = 42,
+    right = width - 15,
+    top = 16,
+    bottom = height - 35;
+  const start = Date.parse(state.records[0]?.created_at) || 0;
+  const end = Date.parse(state.records.at(-1)?.created_at) || start + 1;
+  const x = (record) =>
+    left +
+    ((Date.parse(record.created_at) - start) / Math.max(1, end - start)) *
+      (right - left);
+  const y = (value) => bottom - value * (bottom - top);
+  const grid = [0, 0.25, 0.5, 0.75, 1]
+    .map(
+      (value) =>
+        `<line x1="${left}" x2="${right}" y1="${y(value)}" y2="${y(value)}" stroke="#27404a" stroke-dasharray="3 4"/><text x="${left - 9}" y="${y(value) + 3}" text-anchor="end" fill="#809fa9" font-size="8">${value.toFixed(2)}</text>`,
+    )
+    .join("");
+  const labels = state.records.length
+    ? [0, 0.5, 1]
+        .map(
+          (fraction) =>
+            `<text x="${left + fraction * (right - left)}" y="${height - 13}" text-anchor="${fraction === 0 ? "start" : fraction === 1 ? "end" : "middle"}" fill="#809fa9" font-size="8">${escape(date(new Date(start + fraction * (end - start)).toISOString()))}</text>`,
+        )
+        .join("")
+    : "";
+  const path = records
+    .map(
+      (record, index) =>
+        `${index ? "L" : "M"}${x(record).toFixed(1)},${y(record.penalty).toFixed(1)}`,
+    )
+    .join(" ");
+  const points = records
+    .map(
+      (record) =>
+        `<circle data-pr="${record.index}" cx="${x(record)}" cy="${y(record.penalty)}" r="3" fill="${record.control ? "#f2ae79" : "#4bd3bc"}" stroke="#10252c" stroke-width="1"><title>${escape(record.title)} · P(M) ${number(record.penalty)}</title></circle>`,
+    )
+    .join("");
+  const threshold = state.parameters.gate
+    ? `<line data-threshold="${state.parameters.threshold}" x1="${left}" x2="${right}" y1="${y(state.parameters.threshold)}" y2="${y(state.parameters.threshold)}" stroke="#c3b7e8" stroke-dasharray="5 4"/>`
+    : "";
+  element.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${grid}${threshold}<path d="${path}" fill="none" stroke="#89a8b0" stroke-width="1.2"/>${points}${labels}${records.length ? "" : `<text x="${(left + right) / 2}" y="${(top + bottom) / 2}" text-anchor="middle" fill="#99b0b7" font-size="10">Replay PRs to see their P(M) values</text>`}</svg><div class="chart-tooltip" hidden></div>`;
+  const last = records.at(-1);
+  $("latest-penalty").innerHTML =
+    `${number(last?.penalty ?? 0)} <small>latest PR</small>`;
+  $("penalty-policy-status").textContent = state.parameters.gate
+    ? `Review threshold ${state.parameters.threshold.toFixed(2)}`
+    : "Approval gate off";
+  element.setAttribute(
+    "aria-label",
+    `P(M) over time for ${records.length} replayed PRs. Latest joint penalty ${number(last?.penalty ?? 0)}.`,
+  );
+  const showRecord = (record) => {
+    const tooltip = element.querySelector(".chart-tooltip");
+    tooltip.hidden = false;
+    tooltip.textContent = `#${record.number ?? record.id} · ${new Date(record.created_at).toLocaleString("en-GB", { timeZone: "UTC" })} UTC · P(M) ${number(record.penalty)} · Cexec ${number(record.execution)} · Rgov ${number(record.governance)}`;
+  };
+  // Include vertical distance so PRs with identical timestamps can be inspected
+  // individually when their scores differ.
+  element.onpointermove = (event) => {
+    if (!records.length) return;
+    const bounds = element.getBoundingClientRect();
+    const pointerX = ((event.clientX - bounds.left) * width) / bounds.width;
+    const pointerY = ((event.clientY - bounds.top) * height) / bounds.height;
+    const distance = (record) =>
+      (x(record) - pointerX) ** 2 + (y(record.penalty) - pointerY) ** 2;
+    showRecord(
+      records.reduce((best, record) =>
+        distance(record) < distance(best) ? record : best,
+      ),
+    );
+  };
+  element.onfocus = () => {
+    if (last) showRecord(last);
+  };
+  element.onpointerleave = element.onblur = () => {
+    element.querySelector(".chart-tooltip").hidden = true;
+  };
 }
 
 function renderChart(series) {
@@ -533,6 +674,8 @@ function exportScores() {
     "threshold",
   ];
   const cell = (value) => {
+    // PR titles and repository metadata are external text. Prefix characters
+    // that spreadsheet software could otherwise interpret as a formula.
     let text = String(value ?? "");
     if (/^[=+@\-\t\r\n]/.test(text)) text = "'" + text;
     return '"' + text.replaceAll('"', '""') + '"';
@@ -576,6 +719,13 @@ $("reset").addEventListener("click", () => {
   state.cursor = 0;
   state.page = 0;
   render();
+});
+$("next-window").addEventListener("click", () => {
+  $("offset").value = state.payload.offset + state.payload.rows.length;
+  loadWindow(null, state.repository, {
+    revision: state.payload.revision,
+    label: state.payload.label,
+  });
 });
 $("seek").addEventListener("input", () => {
   pause();
@@ -630,6 +780,14 @@ document.addEventListener("click", (event) => {
   if (button) openPR(Number(button.dataset.pr));
   const repository = event.target.closest("[data-repository]");
   if (repository) selectRepository(repository.dataset.repository);
+  const scenario = event.target.closest("[data-scenario]");
+  if (scenario) {
+    state.parameters = { ...SCENARIOS[scenario.dataset.scenario].parameters };
+    syncParameterInputs();
+    rescore();
+    render();
+    $("method-dialog").close();
+  }
 });
 $("repository-button").addEventListener("click", () => {
   pause();
@@ -645,6 +803,11 @@ $("repository-search").addEventListener("input", () => {
   repositoryRequest++;
   repositoryPage = 0;
   repositorySearchTimer = setTimeout(searchRepositories, 250);
+});
+$("repository-sort").addEventListener("change", () => {
+  clearTimeout(repositorySearchTimer);
+  repositoryPage = 0;
+  searchRepositories();
 });
 $("repository-previous").addEventListener("click", () => {
   repositoryPage--;
@@ -682,9 +845,57 @@ $("refresh").addEventListener("click", refreshCatalog);
 $("indicators").textContent =
   `Strong indicators — ${STRONG.join(", ")}. Weak indicators — ${WEAK.join(", ")}.`;
 $("failure-phrases").textContent = FAILURE.join(", ");
-new ResizeObserver(() =>
-  renderChart(summarize(state.records.slice(0, state.cursor)).series),
-).observe($("chart"));
+$("framework-scenarios").innerHTML = Object.entries(SCENARIOS)
+  .map(
+    ([id, scenario]) =>
+      `<article class="framework-scenario"><h4>${escape(scenario.name)}</h4><p>${escape(scenario.description)}</p><button class="button secondary small" data-scenario="${id}">Use these settings</button></article>`,
+  )
+  .join("");
+
+// A fixed-position tooltip avoids clipping inside the parameter panel and also
+// exposes the same explanations when a control receives keyboard focus.
+let parameterHelpTarget = null;
+function showParameterHelp(event) {
+  const target = event.target.closest("[data-parameter-help]");
+  parameterHelpTarget = target;
+  const tooltip = $("parameter-tooltip");
+  if (!target) {
+    tooltip.hidden = true;
+    return;
+  }
+  tooltip.textContent = PARAMETER_HELP[target.dataset.parameterHelp];
+  tooltip.hidden = false;
+  positionParameterHelp();
+}
+
+function positionParameterHelp() {
+  const tooltip = $("parameter-tooltip");
+  if (!parameterHelpTarget || tooltip.hidden) return;
+  const bounds = parameterHelpTarget.getBoundingClientRect();
+  tooltip.style.left = `${Math.max(10, Math.min(bounds.left, innerWidth - tooltip.offsetWidth - 10))}px`;
+  const spaceBelow = innerHeight - bounds.bottom;
+  tooltip.style.top = `${Math.max(10, spaceBelow > tooltip.offsetHeight + 16 ? bounds.bottom + 10 : bounds.top - tooltip.offsetHeight - 10)}px`;
+}
+document.querySelectorAll("[data-parameter-help]").forEach((element) => {
+  element.setAttribute("aria-describedby", "parameter-tooltip");
+  if (element.classList.contains("parameter")) element.tabIndex = 0;
+});
+document.addEventListener("pointerover", showParameterHelp);
+document.addEventListener("focusin", showParameterHelp);
+document.querySelector(".parameters").addEventListener("pointerleave", () => {
+  $("parameter-tooltip").hidden = true;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("parameter-tooltip").hidden = true;
+});
+window.addEventListener("scroll", positionParameterHelp, true);
+const resizeCharts = new ResizeObserver(() => {
+  const records = state.records.slice(0, state.cursor);
+  renderChart(summarize(records).series);
+  renderPenaltyChart(records);
+});
+resizeCharts.observe($("chart"));
+resizeCharts.observe($("penalty-chart"));
 
 render();
 try {

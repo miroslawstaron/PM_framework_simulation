@@ -7,6 +7,7 @@ Screenshots and downloaded CSVs are written under ignored test-results/.
 import csv
 from pathlib import Path
 import re
+import sys
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -28,12 +29,18 @@ def main():
         expect(page.locator("#play")).to_be_enabled(timeout=180000)
         expect(page.locator("#position")).to_have_text("4 / 200")
         expect(page.locator(".pr-card")).to_have_count(4)
+        expect(page.locator("#penalty-chart circle[data-pr]")).to_have_count(4)
         assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
 
         page.locator("#reset").click()
         expect(page.locator("#position")).to_have_text("0 / 200")
+        expect(page.locator("#penalty-chart circle[data-pr]")).to_have_count(0)
         page.locator("#step").click()
         expect(page.locator("#position")).to_have_text("1 / 200")
+        point = page.locator("#penalty-chart circle[data-pr]").first
+        point.hover(force=True)
+        expect(page.locator("#penalty-chart .chart-tooltip")).to_be_visible()
+        expect(page.locator("#penalty-chart .chart-tooltip")).to_contain_text("P(M)")
         page.locator("#speed").select_option("10")
         page.locator("#play").click()
         page.wait_for_function("Number(document.querySelector('#seek').value) >= 10")
@@ -41,6 +48,7 @@ def main():
         assert page.locator("#play").inner_text() == "▶ Play"
 
         seek(page, 200)
+        expect(page.locator("#penalty-chart circle[data-pr]")).to_have_count(200)
         expect(page.locator("#replay-status")).to_contain_text("Complete")
         assert int(page.locator("#stat-control").inner_text()) > 0
         assert int(page.locator("#stat-held").inner_text()) > 0
@@ -50,14 +58,37 @@ def main():
         page.locator("#previous-page").click()
 
         original_penalty = page.locator("#stat-penalty").inner_text()
+        original_path = page.locator("#penalty-chart path").get_attribute("d")
         page.locator("#weight").fill("1")
         assert page.locator("#stat-penalty").inner_text() != original_penalty
+        assert page.locator("#penalty-chart path").get_attribute("d") != original_path
         expect(page.locator("#execution-weight")).to_have_text("0.00")
         page.locator("#gate").uncheck()
         expect(page.locator("#stat-held")).to_have_text("0")
         expect(page.locator("#chart-saving")).to_contain_text("0.000")
+        expect(page.locator("#penalty-chart [data-threshold]")).to_have_count(0)
         page.locator("#defaults").click()
         assert int(page.locator("#stat-held").inner_text()) > 0
+        expect(page.locator('#penalty-chart [data-threshold="0.6"]')).to_have_count(1)
+
+        for control, phrase in [("weight", "Execution weight"), ("kappa", "Structural premium"), ("gate", "historically merged"), ("threshold", "Lower values")]:
+            page.locator(f"#{control}").hover()
+            expect(page.locator("#parameter-tooltip")).to_be_visible()
+            expect(page.locator("#parameter-tooltip")).to_contain_text(phrase)
+        page.locator("#kappa").focus()
+        expect(page.locator("#parameter-tooltip")).to_contain_text("Structural premium")
+
+        page.locator("#method-button").click()
+        expect(page.locator("#framework-scenarios")).to_contain_text("Prioritize delivery speed")
+        page.locator('[data-scenario="speed"]').click()
+        expect(page.locator("#weight-value")).to_have_text("0.20")
+        expect(page.locator("#gate")).not_to_be_checked()
+        page.locator("#method-button").click()
+        page.locator('[data-scenario="governance"]').click()
+        expect(page.locator("#weight-value")).to_have_text("0.80")
+        expect(page.locator("#threshold-value")).to_have_text("0.40")
+        expect(page.locator("#gate")).to_be_checked()
+        page.locator("#defaults").click()
 
         page.locator(".pr-card").first.click()
         expect(page.locator("#pr-dialog")).to_be_visible()
@@ -93,6 +124,18 @@ def main():
         page.locator("#repository-button").click()
         expect(page.locator(".repository-list button").first).to_be_visible(timeout=180000)
         expect(page.locator("#all-repositories")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#all-repositories-count")).to_contain_text("932,791 PRs")
+        counts = lambda: [int(text.split()[0].replace(",", "")) for text in page.locator(".repository-count").all_text_contents()]
+        assert counts() == sorted(counts(), reverse=True)
+        page.locator("#repository-sort").select_option("prs_asc")
+        expect(page.locator(".repository-count").first).to_have_text("1 PR")
+        assert counts() == sorted(counts())
+        page.locator("#repository-sort").select_option("name")
+        expect(page.locator(".repository-list button").first).to_be_visible(timeout=60000)
+        names = page.locator(".repository-choice-name").all_text_contents()
+        assert names == sorted(names, key=str.lower)
+        page.locator("#repository-sort").select_option("prs_desc")
+        expect(page.locator(".repository-list button").first).to_be_visible(timeout=60000)
         page.locator("#repository-next").click()
         expect(page.locator("#repository-range")).to_contain_text("51–100")
         page.locator("#repository-search").fill("no-such-repository-zzzzzzzzz")
@@ -100,6 +143,7 @@ def main():
         page.locator("#repository-search").fill("bolt-foundry/bolt-foundry")
         repository = page.locator('.repository-list [data-repository="bolt-foundry/bolt-foundry"]')
         expect(repository).to_be_visible(timeout=60000)
+        expect(repository.locator(".repository-count")).to_have_text("582 PRs")
         repository.click()
         expect(page.locator("#play")).to_be_enabled(timeout=180000)
         expect(page.locator("#repository-name")).to_have_text("bolt-foundry/bolt-foundry")
@@ -136,6 +180,28 @@ def main():
         page.locator("#all-repositories").click()
         expect(page.locator("#play")).to_be_enabled(timeout=60000)
 
+        if "--full-download" in sys.argv:
+            # Verify that the full-data option persists all 932,791 paper PRs,
+            # then reads additional replay pages from that complete local file.
+            page.locator("#data-button").click()
+            page.locator("#limit").select_option("all")
+            page.locator("#load").click()
+            expect(page.locator("#play")).to_be_enabled(timeout=600000)
+            expect(page.locator("#notice")).to_contain_text("Entire release cached")
+            expect(page.locator("#position")).to_have_text("4 / 2,000")
+            page.locator("#next-window").click()
+            expect(page.locator("#play")).to_be_enabled(timeout=60000)
+            expect(page.locator("#notice")).to_contain_text("source rows 2,000–3,999 of 932,791")
+            page.locator("#data-button").click()
+            expect(page.locator("#dataset-download-link")).to_be_visible()
+            response = page.request.get("http://127.0.0.1:8000" + page.locator("#dataset-download-link").get_attribute("href"), headers={"Range": "bytes=0-3"})
+            assert response.status == 206
+            assert response.body() == b"PAR1"
+            assert response.headers["content-range"].endswith("/330776130")
+            page.locator("#limit").select_option("200")
+            page.locator("#offset").fill("0")
+            page.keyboard.press("Escape")
+
         # Load the latest release through the same controls used in a classroom.
         page.locator("#data-button").click()
         page.locator("#source").select_option("latest")
@@ -166,6 +232,16 @@ def main():
         assert page.locator("#repository-dialog").bounding_box()["width"] < 390
         page.screenshot(path=str(RESULTS / "repository-mobile.png"))
         page.keyboard.press("Escape")
+        # The prior server version returned strings. Loading that response while
+        # updating the running app must still render a selectable repository.
+        repository_route = re.compile(r"/api/repositories\?")
+        page.route(repository_route, lambda route: route.fulfill(json={"repositories": ["legacy/repository"], "total": 1, "offset": 0, "limit": 50}))
+        page.locator("#repository-button").click()
+        expect(page.locator('.repository-choice[data-repository="legacy/repository"]')).to_be_visible()
+        expect(page.locator(".repository-count")).to_have_text("Count unavailable")
+        expect(page.locator("#repository-results-status")).not_to_contain_text("Cannot read")
+        page.keyboard.press("Escape")
+        page.unroute(repository_route)
         browser.close()
     assert not errors, errors
     print("Browser checks passed on real paper/latest AIDev windows, including desktop and mobile layouts.")

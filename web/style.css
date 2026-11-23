@@ -17,6 +17,12 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
+#dataset-download-link {
+  margin-top: 14px;
+}
 html {
   scroll-behavior: smooth;
   color-scheme: dark;
@@ -325,6 +331,33 @@ h1 span {
 .repository-choice[aria-pressed="true"] {
   background: var(--surface-2);
   color: var(--brand);
+}
+.repository-list .repository-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.repository-choice-name {
+  min-width: 0;
+}
+.repository-count {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.repository-sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+.repository-sort label {
+  color: var(--muted);
+  font-size: 11px;
 }
 .all-repositories {
   border: 1px solid var(--border);
@@ -757,6 +790,43 @@ input[type="number"] {
   border-radius: 6px;
   font-size: 10px;
   pointer-events: none;
+  max-width: calc(100% - 20px);
+}
+#penalty-chart circle[data-pr] {
+  cursor: pointer;
+}
+#penalty-chart circle[data-pr]:hover {
+  r: 5px;
+}
+.parameter-tooltip {
+  position: fixed;
+  z-index: 1000;
+  width: min(320px, calc(100vw - 20px));
+  padding: 12px 14px;
+  background: #23454e;
+  color: #eaf2f2;
+  border: 1px solid #638a94;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #0006;
+  font-size: 12px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+.framework-scenarios {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.framework-scenario {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  background: var(--bg-2);
+}
+.framework-scenario h4 {
+  color: var(--brand);
+  font-size: 14px;
+  margin: 0 0 9px;
 }
 .parameters {
   padding-bottom: 18px;

@@ -26,17 +26,74 @@ Model parameters are retained separately for each repository and release while t
 
 Filter the loaded window by authority or agent. Changing filters restarts replay. Export scores downloads a CSV containing the replayed PRs, repository URLs, model repository, source revision, window boundaries, flags, and model settings. CSV values are protected against spreadsheet formula execution.
 
+## Exploring the model
+
+The **P(M) over time** diagram plots one joint penalty per arriving PR against its creation time, colors points by authority scope, and shows the active review threshold. Hover a point for its P(M), execution cost, governance risk, and timestamp, or select a point to open the PR. It follows the selected repository, filters, replay position, and current model parameters. The accumulated-exposure chart shows the cumulative governance score admitted by each policy.
+
+Hover a model parameter or focus its control for an explanation. **The framework** includes example goals with settings that can be applied to the current repository model.
+
+| Goal | Execution weight | Governance weight | Structural premium | Approval policy |
+| --- | --- | --- | --- | --- |
+| Prioritize delivery speed | 0.80 | 0.20 | 0.25 | Off, admitting historical merges |
+| Balance delivery and governance | 0.40 | 0.60 | 0.25 | On, threshold 0.60 |
+| Prioritize governance | 0.20 | 0.80 | 0.35 | On, threshold 0.40 |
+
+An enabled policy holds every control-plane PR and other PRs at or above the threshold. These examples change scoring and approval holds. The replay speed selector controls animation pace.
+
 ## Data releases and caching
 
-The repository list comes from `all_repository.parquet` for the chosen immutable release and is searched with case-insensitive, paginated queries against a local SQLite index. Repository PR windows apply the repository filter before pagination. Starting row zero therefore means the first matching PR for the selected repository. Window totals show both the release population and the matching repository population.
+Choose **Entire AIDev release** under **PRs to download** to save the complete `all_pull_request.parquet` file for the selected release. This downloads every PR in the release, including every repository, with byte progress shown in the simulator. The full file is stored at `.cache/datasets/<revision>/all_pull_request.parquet`. Interrupted transfers resume from their saved byte offset and the Parquet footer is validated before the file becomes available for queries. **Save complete Parquet file** in Dataset & cache also provides the original file as a browser download.
+
+Once a complete release is cached, PR replay pages and repository counts use that local file and work offline. The browser displays replay pages of up to 2,000 PRs. **Next PRs** advances through the complete dataset or selected repository. The starting row selects the replay page within that scope. Scoring, normalization and chart values describe the current replay page. The complete cached dataset is retained as the source for every page.
+
+The repository list and exact PR counts are derived from `all_pull_request.parquet` for the chosen immutable release. Counts include all lifecycle states and cover the entire release. The list supports most PRs first, fewest PRs first, and alphabetical sorting, with case-insensitive search and pagination against a local SQLite index. Repository PR windows apply the repository filter before pagination. Starting row zero therefore means the first matching PR for the selected repository. Window totals show both the release population and the matching repository population. Name-only repository caches are upgraded while existing PR windows remain usable.
 
 Use **Dataset & cache** to choose a release, a zero-based starting row, and 200–2,000 PRs. **Check for releases** queries Hugging Face for new tags and resolves the current main revision. The catalog and downloads are persisted in `.cache/aidev.sqlite3`. Exact repeat windows reopen offline. New windows require access to Hugging Face and the DuckDB extension service on their first use. Proxy and TLS configuration follow DuckDB and Requests defaults.
 
 The paper's population of 932,791 PRs is verified against the Parquet metadata of `hao-li/AIDev` tag `v3`, pinned at `3ca0045773097b138b064550dfd6e72229f40bee`. On 23 November 2026 the main release contained 7,685,281 PRs, at `b8dc67df93e7c11f6f20c84129db7232eb1ec253`. The saved catalog retains immutable revisions, so refreshing main cannot change existing cached data. Historical v0.1, v4 and v5 tags are discovered as available.
 
-DuckDB reads selected Parquet ranges over HTTPS, then caches original records and provenance for the requested window in a single SQLite transaction. The full release can be traversed using successive starting rows. Every loaded window is sorted by PR creation time before replay. Storage order can group agents, so a small window may contain only one agent. All counts, filtering, chart values, and averages describe the loaded replay subset. They are not estimates of the full dataset. Repeated requests share a serialized download and failed downloads leave no partially committed window.
+DuckDB reads a complete local Parquet release when available, or selected ranges over HTTPS, then caches original records and provenance for the requested window in a single SQLite transaction. Every replay page is sorted by PR creation time. Storage order can group agents, so a small page may contain only one agent. Replay summary values, charts, and averages describe the current loaded subset. Repository PR counts and complete-download totals cover the entire selected release. Repeated requests share a serialized download and failed downloads leave no partially committed window.
 
 To reset downloaded data, stop the server and remove the local `.cache` directory. It is excluded from Git. The server binds to localhost and serves only the web directory and supplied logo.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser"]
+        Controls["Repository, replay and parameter controls"]
+        Model["model.js<br/>Classify, normalize, score and summarize"]
+        Views["Pipeline, P(M) timeline, exposure chart and ledger"]
+        Controls --> Model --> Views
+    end
+    subgraph Python["Local Python server"]
+        API["FastAPI endpoints"]
+        Jobs["Background PR window jobs"]
+        Store["DataStore<br/>Revision and repository scoped queries"]
+        Cache[("SQLite<br/>PR windows, repository counts and release catalog")]
+        FullCache[("Local Parquet<br/>Complete release cache")]
+        Download["Requests streaming<br/>Byte progress and resumable staging file"]
+        DuckDB["DuckDB + httpfs<br/>Parquet range reads and repository counts"]
+        API --> Jobs --> Store
+        API -->|"repository search and releases"| Store
+        Store <--> Cache
+        Store <--> FullCache
+        Jobs --> Download --> FullCache
+        Store -->|"cache miss"| DuckDB
+    end
+    HF["Hugging Face AIDev<br/>Pinned PR Parquet releases"]
+    ReleaseAPI["Hugging Face dataset API<br/>Release tags and current main revision"]
+    Controls -->|"HTTP requests and job polling"| API
+    API -->|"Raw PR metadata and provenance"| Model
+    DuckDB --> HF
+    DuckDB -->|"local reads"| FullCache
+    Download --> HF
+    Store -->|"refresh releases"| ReleaseAPI
+```
+
+The Python server downloads and caches source data, computes release-wide repository counts, and returns paginated search results. A PR window download runs as a background job so the browser can report progress while polling for completion. Complete results and source revisions are committed together. The browser applies the P(M) model and updates the views as PRs arrive or parameters change. Each repository and immutable release has its own parameter settings for the current page session.
+
+Code comments explain the cache upgrade, atomic writes, repository filtering, asynchronous search response handling, lifecycle-dependent scoring, and governance exposure calculations.
 
 ## Model and implementation choices
 
@@ -69,9 +126,11 @@ node --test tests/model.test.js
 .\.venv\Scripts\python -m playwright install chromium
 # With the local server running and the default paper window cached
 .\.venv\Scripts\python tests/browser_smoke.py
+# Include a complete download of the 932,791-PR paper release
+.\.venv\Scripts\python tests/browser_smoke.py --full-download
 ```
 
-Model tests cover the classifier, lifecycle flags, normalization, equation values, weight endpoints, clamping, and simulated exposure. Server tests cover cache persistence, concurrent downloads, recovery, repository search and pagination, per-repository cache isolation, filtering before PR pagination, request validation, and static file boundaries. Browser checks cover replay controls, tuning, detail dialogs, filters, repository selection and model settings, CSV export, release switching, and desktop/mobile layouts.
+Model tests cover the classifier, lifecycle flags, normalization, equation values, weight endpoints, clamping, goal scenarios, and simulated exposure. Server tests cover cache persistence, concurrent downloads, stream interruption and resume, complete-download validation, offline Parquet queries, repository counts and sorting, cache migration, filtering before PR pagination, request validation, and static file boundaries. Browser checks cover the P(M) timeline, tooltips, goal settings, repository sorting and selection, CSV export, full-download pages, legacy responses, and desktop/mobile layouts.
 
 ## Design, attribution and licenses
 

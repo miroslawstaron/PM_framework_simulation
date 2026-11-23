@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 
 import duckdb
 import requests
@@ -36,10 +37,16 @@ class DataStore:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.download_lock = threading.Lock()
         self.repository_lock = threading.Lock()
+        self.dataset_lock = threading.Lock()
         with self.connection() as db:
             db.execute("CREATE TABLE IF NOT EXISTS windows (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS repositories (revision TEXT, name TEXT COLLATE NOCASE, PRIMARY KEY (revision, name))")
+            db.execute("CREATE TABLE IF NOT EXISTS repositories (revision TEXT, name TEXT COLLATE NOCASE, pr_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (revision, name))")
+            # Older caches stored repository names alone. Keep their PR windows
+            # while upgrading the catalog schema before downloading exact counts.
+            columns = {column[1] for column in db.execute("PRAGMA table_info(repositories)")}
+            if "pr_count" not in columns:
+                db.execute("ALTER TABLE repositories ADD COLUMN pr_count INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connection(self):
@@ -83,71 +90,162 @@ class DataStore:
         self.put("metadata", "catalog", catalog)
         return catalog
 
-    def repositories(self, revision, query="", offset=0, limit=50):
+    def repositories(self, revision, query="", offset=0, limit=50, sort="prs_desc"):
+        """Search a release's cached catalog with exact PR counts and stable ordering."""
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Select a pinned release from the dataset catalog.")
-        marker = f"repositories:{revision}"
+        order = {"name": "name", "prs_desc": "pr_count DESC, name", "prs_asc": "pr_count ASC, name"}[sort]
+        # Version the completion marker so name-only catalogs are rebuilt once.
+        marker = f"repositories-with-counts:{revision}"
         with self.repository_lock:
             if not self.get("metadata", marker):
-                names = self.download_repositories(revision)
+                repositories = self.download_repositories(revision)
                 # Commit the complete index and completion marker together so an
                 # interrupted download can be retried without a partial catalog.
                 with self.connection() as db:
-                    db.executemany("INSERT OR IGNORE INTO repositories VALUES (?, ?)",
-                                   [(revision, name) for name in names])
+                    db.execute("DELETE FROM repositories WHERE revision = ?", [revision])
+                    db.executemany("INSERT INTO repositories (revision, name, pr_count) VALUES (?, ?, ?)",
+                                   [(revision, name, count) for name, count in repositories])
                     db.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", [marker, "true"])
         with self.connection() as db:
             parameters = [revision, query.strip().lower()]
             where = "revision = ? AND instr(lower(name), ?) > 0"
             total = db.execute(f"SELECT count(*) FROM repositories WHERE {where}", parameters).fetchone()[0]
-            rows = db.execute(f"SELECT name FROM repositories WHERE {where} ORDER BY name LIMIT ? OFFSET ?",
+            # Only whitelisted SQL ordering is interpolated. Search values and
+            # pagination are bound parameters, including literal '%' searches.
+            rows = db.execute(f"SELECT name, pr_count FROM repositories WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
                               [*parameters, limit, offset]).fetchall()
-        return {"repositories": [row[0] for row in rows], "total": total,
-                "offset": offset, "limit": limit, "revision": revision}
+        return {"repositories": [{"name": name, "pr_count": count} for name, count in rows], "total": total,
+                "offset": offset, "limit": limit, "revision": revision, "sort": sort}
 
     def download_repositories(self, revision):
-        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_repository.parquet"
-        with self.remote_connection() as db:
-            rows = db.execute("SELECT DISTINCT full_name FROM read_parquet(?) WHERE full_name IS NOT NULL", [url]).fetchall()
-        return [row[0] for row in rows if re.fullmatch(REPOSITORY_PATTERN, row[0])]
+        """Count the same PR table used by replay so availability stays consistent."""
+        url = self.parquet_source(revision)
+        with self.remote_connection(url) as db:
+            # Read the narrow repo_url column rather than PR titles or bodies.
+            # Group case-insensitively and retain a source spelling for display.
+            rows = db.execute("""
+                SELECT regexp_replace(min(repo_url), '^https://api.github.com/repos/', '') AS name,
+                       count(*) AS pr_count
+                FROM read_parquet(?) WHERE repo_url IS NOT NULL
+                GROUP BY lower(repo_url)
+            """, [url]).fetchall()
+        return [(name, count) for name, count in rows if re.fullmatch(REPOSITORY_PATTERN, name)]
 
     def load(self, revision, offset, limit, repository=None):
+        """Return an exact cached window, or atomically cache a complete download."""
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Select a pinned release from the dataset catalog.")
+        source_url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet"
         if repository is not None:
             if not re.fullmatch(REPOSITORY_PATTERN, repository):
                 raise ValueError("Choose a repository in owner/name format.")
             repository = repository.lower()
         identity = f"{revision}:{offset}:{limit}"
+        # Preserve old all-repository cache keys while isolating each repo's rows.
         if repository:
             identity += f":{repository}"
         key = hashlib.sha256(identity.encode()).hexdigest()
         cached = self.get("windows", key)
         if cached:
-            return {**cached, "cached": True}
+            return {**cached, "url": source_url, "cached": True, "dataset_cached": self.dataset_path(revision).is_file()}
         # Serialize remote reads so identical concurrent loads share the completed cache.
         with self.download_lock:
             cached = self.get("windows", key)
             if cached:
-                return {**cached, "cached": True}
+                return {**cached, "url": source_url, "cached": True, "dataset_cached": self.dataset_path(revision).is_file()}
             payload = self.download(revision, offset, limit, repository)
             self.put("windows", key, payload)
-            return {**payload, "cached": False}
+            return {**payload, "url": source_url, "cached": False, "dataset_cached": self.dataset_path(revision).is_file()}
+
+    def dataset_path(self, revision):
+        return self.cache / "datasets" / revision / "all_pull_request.parquet"
+
+    def parquet_source(self, revision):
+        """Use a complete local release for every subsequent query when available."""
+        path = self.dataset_path(revision)
+        if path.is_file():
+            return str(path)
+        return f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet"
+
+    def dataset_info(self, revision):
+        path = self.dataset_path(revision)
+        with duckdb.connect() as db:
+            total = db.execute("SELECT num_rows FROM parquet_file_metadata(?)", [str(path)]).fetchone()[0]
+        return {"revision": revision, "total": total, "bytes": path.stat().st_size,
+                "file_url": f"/api/datasets/{revision}/file"}
+
+    def download_dataset(self, revision, progress=lambda downloaded, total: None):
+        """Stream an entire immutable PR release to disk, resuming partial downloads."""
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Select a pinned release from the dataset catalog.")
+        with self.dataset_lock:
+            destination = self.dataset_path(revision)
+            if destination.is_file():
+                return {**self.dataset_info(revision), "cached": True}
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            partial = destination.with_suffix(".parquet.part")
+            url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet?download=true"
+            with session() as client:
+                for attempt in range(3):
+                    offset = partial.stat().st_size if partial.exists() else 0
+                    headers = {"Range": f"bytes={offset}-"} if offset else {}
+                    try:
+                        with client.get(url, headers=headers, stream=True, timeout=(20, 90)) as response:
+                            # A previous attempt may have written the last byte
+                            # before it was interrupted during final validation.
+                            if response.status_code == 416 and response.headers.get("Content-Range") == f"bytes */{offset}":
+                                break
+                            response.raise_for_status()
+                            if response.status_code == 206:
+                                content_range = response.headers.get("Content-Range", "")
+                                if not content_range.startswith(f"bytes {offset}-"):
+                                    raise ValueError("The server returned an unexpected byte range.")
+                                total = int(content_range.split("/")[-1])
+                            else:
+                                # Servers may ignore Range. Restart the staging
+                                # file instead of appending duplicated bytes.
+                                offset = 0
+                                total = int(response.headers.get("Content-Length", 0))
+                            progress(offset, total)
+                            with partial.open("ab" if offset else "wb") as output:
+                                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                                    output.write(chunk)
+                                    offset += len(chunk)
+                                    progress(offset, total)
+                            if total and offset != total:
+                                raise OSError("The source download is incomplete.")
+                        break
+                    except (requests.RequestException, OSError):
+                        if attempt == 2:
+                            raise
+                        time.sleep(1)
+            # A partial file is never a query source. Validate its Parquet footer
+            # before atomically publishing it as the complete cached release.
+            try:
+                with duckdb.connect() as db:
+                    db.execute("SELECT num_rows FROM parquet_file_metadata(?)", [str(partial)]).fetchone()
+            except duckdb.Error:
+                partial.unlink(missing_ok=True)
+                raise
+            partial.replace(destination)
+            return {**self.dataset_info(revision), "cached": False}
 
     @contextmanager
-    def remote_connection(self):
+    def remote_connection(self, source=None):
         extension_dir = (self.cache / "duckdb").as_posix().replace("'", "''")
         with duckdb.connect() as db:
-            db.execute(f"SET extension_directory = '{extension_dir}'")
-            db.execute("INSTALL httpfs")
-            db.execute("LOAD httpfs")
-            db.execute("SET http_timeout = 60")
+            if source is None or source.startswith("https://"):
+                db.execute(f"SET extension_directory = '{extension_dir}'")
+                db.execute("INSTALL httpfs")
+                db.execute("LOAD httpfs")
+                db.execute("SET http_timeout = 60")
             db.execute("SET threads = 2")
             yield db
 
     def download(self, revision, offset, limit, repository=None):
-        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet"
-        with self.remote_connection() as db:
+        url = self.parquet_source(revision)
+        with self.remote_connection(url) as db:
             total = db.execute("SELECT num_rows FROM parquet_file_metadata(?)", [url]).fetchone()[0]
             where = " WHERE lower(repo_url) = ?" if repository else ""
             parameters = [url]
@@ -156,8 +254,8 @@ class DataStore:
             matched_total = total
             if repository:
                 matched_total = db.execute(f"SELECT count(*) FROM read_parquet(?){where}", parameters).fetchone()[0]
-            # Slice storage order before sorting in the browser. LIMIT pushdown keeps
-            # the multi-million-row release practical for a classroom demonstration.
+            # Filter before LIMIT/OFFSET so a repository selection reaches PRs
+            # throughout the release. The browser then sorts this window by time.
             result = db.execute(f"SELECT * FROM read_parquet(?){where} LIMIT ? OFFSET ?", [*parameters, limit, offset])
             names = [column[0] for column in result.description]
             rows = [dict(zip(names, row)) for row in result.fetchall()]

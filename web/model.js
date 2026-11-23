@@ -4,6 +4,49 @@ export const DEFAULTS = Object.freeze({
   threshold: 0.6,
   gate: true,
 });
+
+// Teaching scenarios expose concrete trade-offs while retaining the paper's
+// scoring components. The approval gate controls simulated admission to merge.
+export const SCENARIOS = Object.freeze({
+  speed: {
+    name: "Prioritize delivery speed",
+    description:
+      "Give execution cost 80% of the score and governance risk 20%. Turn the approval gate off to admit historical merges and accept their governance exposure. Keep κ at 0.25 so structural risk stays visible.",
+    parameters: {
+      governanceWeight: 0.2,
+      kappa: 0.25,
+      threshold: 0.6,
+      gate: false,
+    },
+  },
+  balanced: {
+    name: "Balance delivery and governance",
+    description:
+      "Use the paper’s weights of 40% execution and 60% governance, with κ = 0.25. Enable human approval for control-plane PRs and PRs with P(M) ≥ 0.60.",
+    parameters: { ...DEFAULTS },
+  },
+  governance: {
+    name: "Prioritize governance",
+    description:
+      "Give governance risk 80% of the score and execution cost 20%. Use κ = 0.35 and an approval threshold of 0.40. Human review holds every control-plane PR and additional PRs that meet the lower threshold.",
+    parameters: {
+      governanceWeight: 0.8,
+      kappa: 0.35,
+      threshold: 0.4,
+      gate: true,
+    },
+  },
+});
+
+export const PARAMETER_HELP = Object.freeze({
+  weight:
+    "Governance weight ω₂ sets how much Rgov contributes to P(M). Increasing it emphasizes governance risk. Execution weight ω₁ automatically becomes 1 − ω₂ and emphasizes estimated effort and resolution latency.",
+  kappa:
+    "Structural premium κ adds governance risk to every control-plane PR because it changes pipeline rules. It is added before Rgov is clamped to 1. Its contribution to P(M) is scaled by governance weight ω₂.",
+  gate: "When enabled, the simulated policy holds historically merged PRs that change the control plane or meet the penalty threshold for human review. Turning it off admits historical merges and their accumulated exposure.",
+  threshold:
+    "A historically merged PR with P(M) at or above this value is held for human review when the approval policy is enabled. Lower values hold more PRs. Control-plane PRs are always held by an enabled policy.",
+});
 export const STRONG = Object.freeze([
   ".github/workflows",
   "jenkinsfile",
@@ -40,6 +83,8 @@ export const FAILURE = Object.freeze([
 ]);
 
 export function classify(record) {
+  // Confidence describes which deterministic keyword rule fired. It is kept
+  // alongside the evidence so the UI can explain every authority classification.
   const text = `${record.title || ""}\n${record.body || ""}`.toLowerCase();
   const strong = STRONG.filter((word) => text.includes(word));
   const weak = WEAK.filter((word) => text.includes(word));
@@ -115,6 +160,9 @@ export function prepare(records) {
 }
 
 export function score(record, parameters = DEFAULTS) {
+  // Rejection applies to unmerged PRs, while policy and regression evidence
+  // apply to historical merges. Keep these lifecycle conditions independent
+  // from the counterfactual approval policy below.
   const override = record.closed && !record.merged ? 1 : 0;
   const regress = record.merged && record.failure.length > 0 ? 1 : 0;
   const rapid = record.merged && record.validLatency && record.hours < 5 / 60;
@@ -153,6 +201,8 @@ export function score(record, parameters = DEFAULTS) {
 }
 
 export function summarize(records) {
+  // Exposure is a sum of governance scores admitted by a merge policy. Rejected
+  // and unresolved PRs appear in the replay without adding merged exposure.
   let baseline = 0;
   let governed = 0;
   let held = 0;
