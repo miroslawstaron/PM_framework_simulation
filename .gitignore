@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+.cache/
+.pytest_cache/
+node_modules/
+test-results/
+.env
+*.log
+/2611.23251v1.pdf

@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#08171c" />
+    <meta
+      name="description"
+      content="Replay real AIDev pull requests and explore authority, governance risk and the P(M) framework."
+    />
+    <title>P(M) Simulator · Metriczone</title>
+    <link rel="icon" href="/assets/metriczone.png" />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script type="module" src="/static/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#simulator">Skip to simulator</a>
+    <header class="site-header">
+      <div class="container nav">
+        <a href="/" class="brand" aria-label="Metriczone simulator home"
+          ><img src="/assets/metriczone.png" alt="Metriczone" /><span
+            >metriczone<span class="brand-sub"
+              >MEASUREMENT ECOSYSTEM</span
+            ></span
+          ></a
+        >
+        <nav aria-label="Main navigation">
+          <a class="active" href="#simulator">Simulator</a
+          ><button class="text-button" id="method-button">
+            The framework ↗</button
+          ><a
+            href="https://arxiv.org/pdf/2611.23251"
+            target="_blank"
+            rel="noreferrer"
+            >Read the paper ↗</a
+          >
+        </nav>
+        <span class="header-note"
+          ><i class="status-dot"></i> Research into practice</span
+        >
+      </div>
+    </header>
+    <main class="container" id="simulator">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">AGENTIC CI/CD · P(M) FRAMEWORK</p>
+          <h1>When agents change <span>the rules.</span></h1>
+          <p class="lead">
+            Replay real pull requests. See authority change. Explore the cost of
+            autonomy.
+          </p>
+        </div>
+        <button class="button secondary" id="data-button">
+          <span aria-hidden="true">▤</span> Dataset & cache
+          <span aria-hidden="true">↗</span>
+        </button>
+      </section>
+
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section class="stats" aria-label="Replay statistics">
+        <article class="stat">
+          <span>Pull requests replayed</span
+          ><strong id="stat-replayed">0 <small>/ 0</small></strong
+          ><span id="stat-source" class="stat-foot">AIDev · paper release</span>
+        </article>
+        <article class="stat">
+          <span>Control-plane changes <i class="dot orange"></i></span
+          ><strong id="stat-control">0</strong
+          ><span class="stat-foot">Changes to pipeline governance</span>
+        </article>
+        <article class="stat">
+          <span>Mean joint penalty <span class="math">P(M)</span></span
+          ><strong id="stat-penalty">0.000</strong
+          ><span class="stat-foot">Execution cost + governance risk</span>
+        </article>
+        <article class="stat highlight">
+          <span>Held for human review <span aria-hidden="true">◇</span></span
+          ><strong id="stat-held">0</strong
+          ><span class="stat-foot" id="stat-exposure"
+            >0.000 exposure units withheld</span
+          >
+        </article>
+      </section>
+
+      <div class="workspace">
+        <div class="main-column">
+          <section
+            class="panel pipeline-panel"
+            aria-labelledby="pipeline-title"
+          >
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">LIVE REPLAY</p>
+                <h2 id="pipeline-title">Authority through the pipeline</h2>
+              </div>
+              <span class="pill" id="replay-status"
+                ><i class="status-dot"></i> Ready</span
+              >
+            </div>
+            <div class="pipeline-legend">
+              <span><i class="dot teal"></i> Data-plane</span
+              ><span><i class="dot orange"></i> Control-plane</span
+              ><span class="muted"
+                >Creation-time order · observed outcomes</span
+              >
+            </div>
+            <div
+              class="pipeline"
+              id="pipeline"
+              aria-label="Pull requests moving through the CI/CD pipeline"
+            >
+              <div class="stage">
+                <div class="stage-heading">
+                  <span class="stage-icon">⑂</span><span>Incoming PR</span
+                  ><span class="arrow">→</span>
+                </div>
+                <div id="stage-0" class="stage-body"></div>
+              </div>
+              <div class="stage">
+                <div class="stage-heading">
+                  <span class="stage-icon">⌕</span><span>Assess authority</span
+                  ><span class="arrow">→</span>
+                </div>
+                <div id="stage-1" class="stage-body"></div>
+              </div>
+              <div class="stage">
+                <div class="stage-heading">
+                  <span class="stage-icon">◇</span><span>Approval gate</span
+                  ><span class="arrow">→</span>
+                </div>
+                <div id="stage-2" class="stage-body"></div>
+              </div>
+              <div class="stage">
+                <div class="stage-heading">
+                  <span class="stage-icon">✓</span><span>Outcome</span>
+                </div>
+                <div id="stage-3" class="stage-body"></div>
+              </div>
+            </div>
+            <div class="pipeline-note" id="pipeline-note">
+              Load an AIDev window to begin the replay.
+            </div>
+            <div class="transport">
+              <div class="transport-buttons">
+                <button class="button primary" id="play" disabled>
+                  ▶ Play</button
+                ><button
+                  class="icon-button"
+                  id="step"
+                  aria-label="Step forward one pull request"
+                  title="Step forward"
+                  disabled
+                >
+                  ⏭</button
+                ><button
+                  class="icon-button"
+                  id="reset"
+                  aria-label="Reset replay"
+                  title="Reset replay"
+                  disabled
+                >
+                  ↺
+                </button>
+              </div>
+              <div class="scrubber">
+                <label for="seek" class="sr-only">Replay position</label
+                ><input
+                  id="seek"
+                  type="range"
+                  min="0"
+                  max="0"
+                  value="0"
+                  disabled
+                /><span id="position">0 / 0</span>
+              </div>
+              <label class="speed-label" for="speed"
+                >Speed
+                <select id="speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="2">2×</option>
+                  <option value="5">5×</option>
+                  <option value="10">10×</option>
+                </select></label
+              >
+            </div>
+          </section>
+
+          <section class="panel chart-panel" aria-labelledby="chart-title">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">THE GOVERNANCE GAP</p>
+                <h2 id="chart-title">Accumulated exposure</h2>
+              </div>
+              <strong class="chart-saving" id="chart-saving"
+                >0.000 <small>units withheld</small></strong
+              >
+            </div>
+            <div class="chart-legend">
+              <span><i class="line-key baseline"></i> Observed merges</span
+              ><span
+                ><i class="line-key governed"></i> With approval policy</span
+              >
+            </div>
+            <div
+              id="chart"
+              class="chart"
+              tabindex="0"
+              role="img"
+              aria-label="Cumulative governance risk of observed merges compared with the simulated approval policy"
+            ></div>
+            <p class="chart-caption">
+              Sum of R<sub>gov</sub> for observed and policy-admitted merges.
+              Score units quantify exposure.
+            </p>
+          </section>
+        </div>
+
+        <aside class="panel parameters" aria-labelledby="parameters-title">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">TUNE THE FRAMEWORK</p>
+              <h2 id="parameters-title">Model parameters</h2>
+            </div>
+            <button class="text-button reset-link" id="defaults">Reset</button>
+          </div>
+          <div class="formula">
+            <span>P(M)</span> = ω₁ C<sub>exec</sub> + ω₂ R<sub>gov</sub>
+          </div>
+          <div class="parameter">
+            <div class="label-row">
+              <label for="weight">Governance weight <span>ω₂</span></label
+              ><output id="weight-value" for="weight">0.60</output>
+            </div>
+            <input
+              id="weight"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value="0.6"
+            />
+            <div class="range-ends">
+              <span>Execution</span><span>Governance</span>
+            </div>
+            <p>
+              Execution weight ω₁ = <b id="execution-weight">0.40</b>. Weights
+              sum to 1.
+            </p>
+          </div>
+          <div class="parameter">
+            <div class="label-row">
+              <label for="kappa">Structural premium <span>κ</span></label
+              ><output id="kappa-value" for="kappa">0.25</output>
+            </div>
+            <input
+              id="kappa"
+              type="range"
+              min="0"
+              max="0.5"
+              step="0.01"
+              value="0.25"
+            />
+            <p>Additional risk for every control-plane change.</p>
+          </div>
+          <div class="policy-box">
+            <div class="label-row">
+              <label for="gate">Human approval policy</label
+              ><input id="gate" type="checkbox" role="switch" checked />
+            </div>
+            <p>
+              Hold control-plane PRs and PRs at or above the penalty threshold.
+            </p>
+            <div class="label-row">
+              <label for="threshold">Penalty threshold</label
+              ><output id="threshold-value" for="threshold">0.60</output>
+            </div>
+            <input
+              id="threshold"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value="0.6"
+            /><span class="policy-status" id="policy-status"
+              ><i class="status-dot"></i> Approval gate active</span
+            >
+          </div>
+          <div class="model-note">
+            <span class="note-icon">ⓘ</span>
+            <p>
+              Parameter changes recalculate the entire replay. The approval
+              policy is a teaching scenario applied to historical outcomes.
+            </p>
+          </div>
+          <button class="text-button methodology-link" id="explain-button">
+            How are PRs scored? <span>↗</span>
+          </button>
+        </aside>
+      </div>
+
+      <section class="panel ledger" aria-labelledby="ledger-title">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">FOLLOW THE EVIDENCE</p>
+            <h2 id="ledger-title">Pull request ledger</h2>
+          </div>
+          <button class="button secondary small" id="export" disabled>
+            ↓ Export scores
+          </button>
+        </div>
+        <div class="ledger-tools">
+          <div
+            class="tabs"
+            role="group"
+            aria-label="Filter replay by authority scope"
+          >
+            <button class="selected" data-scope="all" aria-pressed="true">
+              All PRs</button
+            ><button data-scope="control" aria-pressed="false">
+              Control-plane</button
+            ><button data-scope="data" aria-pressed="false">Data-plane</button>
+          </div>
+          <label for="agent" class="sr-only">Filter replay by agent</label
+          ><select id="agent">
+            <option value="all">All agents</option></select
+          ><span class="muted">Filters restart the replay</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Pull request</th>
+                <th>Authority scope</th>
+                <th>Agent</th>
+                <th>C<sub>exec</sub></th>
+                <th>R<sub>gov</sub></th>
+                <th>P(M)</th>
+                <th>Simulated outcome</th>
+              </tr>
+            </thead>
+            <tbody id="ledger-body"></tbody>
+          </table>
+        </div>
+        <div class="ledger-footer">
+          <span id="ledger-count">No PRs replayed</span>
+          <div>
+            <button class="text-button" id="previous-page" disabled>
+              ← Previous</button
+            ><span id="ledger-page">1 / 1</span
+            ><button class="text-button" id="next-page" disabled>Next →</button>
+          </div>
+        </div>
+      </section>
+      <footer>
+        <span
+          >metriczone
+          <span class="muted">/ Measure. Understand. Improve.</span></span
+        >
+        <div>
+          <a
+            href="https://huggingface.co/datasets/hao-li/AIDev"
+            target="_blank"
+            rel="noreferrer"
+            >AIDev · CC BY 4.0 ↗</a
+          ><a
+            href="https://arxiv.org/pdf/2611.23251"
+            target="_blank"
+            rel="noreferrer"
+            >Original paper ↗</a
+          ><a
+            href="https://zumatools.com/website-templates/saas-landing/"
+            target="_blank"
+            rel="noreferrer"
+            >Pulse by ZumaTools ↗</a
+          >
+        </div>
+      </footer>
+    </main>
+
+    <dialog id="data-dialog" aria-labelledby="data-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">REAL DATA, REPLAYABLE</p>
+          <h2 id="data-title">Dataset & cache</h2>
+        </div>
+        <button class="icon-button close" aria-label="Close dataset settings">
+          ×
+        </button>
+      </div>
+      <form id="data-form">
+        <label for="source">AIDev release</label
+        ><select id="source"></select>
+        <div class="form-grid">
+          <div>
+            <label for="offset">Starting row</label
+            ><input
+              type="number"
+              id="offset"
+              value="0"
+              min="0"
+              max="100000000"
+              required
+            />
+          </div>
+          <div>
+            <label for="limit">PRs to download</label
+            ><select id="limit">
+              <option value="200">200 PRs</option>
+              <option value="500">500 PRs</option>
+              <option value="1000">1,000 PRs</option>
+              <option value="2000">2,000 PRs</option>
+            </select>
+          </div>
+        </div>
+        <p class="help">
+          Windows follow Parquet storage order, then replay by creation time.
+          Each window is a subset of the selected release.
+        </p>
+        <div id="data-provenance" class="provenance">No window loaded.</div>
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" id="refresh">
+            ↻ Check for releases</button
+          ><button type="submit" class="button primary" id="load">
+            Load window →
+          </button>
+        </div>
+        <p class="help" id="refresh-status">
+          Downloaded windows are saved on this computer and work offline. The
+          first load needs internet access.
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="method-dialog" aria-labelledby="method-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">THE FOUR-LAYER MODEL</p>
+          <h2 id="method-title">Understanding P(M)</h2>
+        </div>
+        <button class="icon-button close" aria-label="Close methodology">
+          ×
+        </button>
+      </div>
+      <div class="method-content">
+        <p>
+          Based on Miroslaw Staron’s
+          <a
+            href="https://arxiv.org/pdf/2611.23251"
+            target="_blank"
+            rel="noreferrer"
+            >Who Changed the AI Agent’s Rules? ↗</a
+          >
+        </p>
+        <h3>Authority scope</h3>
+        <p>
+          A strong indicator in the PR title or body, or two distinct weak
+          indicators, marks a control-plane change. Strong matches carry medium
+          confidence, weak combinations carry low confidence. All other PRs
+          default to data-plane.
+        </p>
+        <details>
+          <summary>View classification indicators</summary>
+          <p id="indicators"></p>
+        </details>
+        <h3>Execution cost</h3>
+        <p>
+          C<sub>exec</sub> = 0.5 Ĉ<sub>time</sub> + 0.5 Ŵ<sub>time</sub>. Effort
+          is trivial (0.25), focused (0.55), or complex (0.80). This simulator
+          uses description lengths of 200 and 1,500 characters as cutoffs, with
+          eight bullet items also marking complex work. Open PRs receive zero
+          effort and latency.
+        </p>
+        <p>
+          Latency is log(1 + hours) divided by log(1 + maximum hours) for PRs
+          created in the preceding 30 days within the loaded window, including
+          the current PR. Zero or missing latency maps to zero. The paper leaves
+          the effort cutoffs and normalization denominator unspecified. These
+          choices and the limited window context can change scores.
+        </p>
+        <h3>Governance risk</h3>
+        <p>
+          R<sub>gov</sub> = clamp((R<sub>override</sub> + R<sub>policy</sub> +
+          R<sub>regress</sub>) / 3 + κ · 1[control-plane], 0, 1).
+        </p>
+        <p>
+          Rejection flags closed, unmerged PRs. Policy flags merged
+          control-plane PRs resolved in under five minutes or with failure
+          language. Regression flags merged PRs with failure language. Failure
+          phrases are <span id="failure-phrases"></span>. Text matches are
+          observable proxies and can include discussion of repaired failures.
+        </p>
+        <h3>Counterfactual approval policy</h3>
+        <p>
+          The diagram uses recorded lifecycle outcomes while replaying PR
+          creation order, so this is a retrospective teaching tool. With the
+          gate enabled, historically merged control-plane PRs and PRs at or
+          above the threshold are held for human review. The chart sums their
+          governance scores as withheld exposure until approval. It does not
+          model reviewer decisions or downstream incidents.
+        </p>
+        <p>
+          Source windows are sorted chronologically after download. Statistics
+          describe only the loaded, filtered replay. The v3 release has 932,791
+          PRs, matching the paper’s population.
+        </p>
+      </div>
+    </dialog>
+    <dialog id="pr-dialog" aria-labelledby="pr-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow" id="pr-meta">PULL REQUEST</p>
+          <h2 id="pr-title"></h2>
+        </div>
+        <button
+          class="icon-button close"
+          aria-label="Close pull request details"
+        >
+          ×
+        </button>
+      </div>
+      <div id="pr-detail"></div>
+    </dialog>
+  </body>
+</html>
