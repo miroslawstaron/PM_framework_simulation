@@ -4,12 +4,12 @@ import threading
 import time
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from server.data import DataStore, ROOT
+from server.data import DataStore, ROOT, REPOSITORY_PATTERN
 
 app = FastAPI(title="P(M) Framework Simulator")
 store = DataStore()
@@ -22,6 +22,7 @@ class WindowRequest(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     offset: int = Field(default=0, ge=0, le=100_000_000)
     limit: int = Field(default=200, ge=1, le=2000)
+    repository: str | None = Field(default=None, pattern=f"^{REPOSITORY_PATTERN}$")
 
 
 @app.get("/api/catalog")
@@ -33,9 +34,20 @@ def catalog(refresh: bool = False):
         raise HTTPException(502, "Could not refresh Hugging Face releases. Saved releases are still available.") from error
 
 
+@app.get("/api/repositories")
+def repositories(revision: str = Query(pattern=r"^[0-9a-f]{40}$"),
+                 query: str = Query(default="", max_length=200),
+                 offset: int = Query(default=0, ge=0, le=10_000_000)):
+    try:
+        return store.repositories(revision, query, offset)
+    except Exception as error:
+        logging.exception("AIDev repository index failed")
+        raise HTTPException(502, "Could not load the repository list. Check your connection and try again.") from error
+
+
 def load_window(job_id, request):
     try:
-        payload = store.load(request.revision, request.offset, request.limit)
+        payload = store.load(request.revision, request.offset, request.limit, request.repository)
         result = {"status": "ready", "data": payload}
     except Exception:
         logging.exception("AIDev window download failed")

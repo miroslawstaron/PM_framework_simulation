@@ -88,6 +88,54 @@ def main():
         expect(page.locator("#method-dialog")).to_contain_text("30 days")
         page.keyboard.press("Escape")
 
+        # Repository selection queries the release, then recalculates a model
+        # from that repository's PRs with independently retained settings.
+        page.locator("#repository-button").click()
+        expect(page.locator(".repository-list button").first).to_be_visible(timeout=180000)
+        expect(page.locator("#all-repositories")).to_have_attribute("aria-pressed", "true")
+        page.locator("#repository-next").click()
+        expect(page.locator("#repository-range")).to_contain_text("51–100")
+        page.locator("#repository-search").fill("no-such-repository-zzzzzzzzz")
+        expect(page.locator("#repository-results-status")).to_have_text("No repositories match this search.")
+        page.locator("#repository-search").fill("bolt-foundry/bolt-foundry")
+        repository = page.locator('.repository-list [data-repository="bolt-foundry/bolt-foundry"]')
+        expect(repository).to_be_visible(timeout=60000)
+        repository.click()
+        expect(page.locator("#play")).to_be_enabled(timeout=180000)
+        expect(page.locator("#repository-name")).to_have_text("bolt-foundry/bolt-foundry")
+        expect(page.locator("#model-scope")).to_have_text("bolt-foundry/bolt-foundry")
+        seek(page, 200)
+        assert all("bolt-foundry/bolt-foundry" in text for text in page.locator(".repo-line").all_text_contents())
+        page.locator("#weight").fill("0.85")
+        page.locator("#kappa").fill("0.4")
+        with page.expect_download() as download:
+            page.locator("#export").click()
+        download.value.save_as(RESULTS / "repository-scores.csv")
+        with (RESULTS / "repository-scores.csv").open(encoding="utf-8-sig", newline="") as stream:
+            repo_scores = list(csv.DictReader(stream))
+        assert len(repo_scores) == 200
+        assert {row["model_repository"] for row in repo_scores} == {"bolt-foundry/bolt-foundry"}
+        assert {row["repo_url"] for row in repo_scores} == {"https://api.github.com/repos/bolt-foundry/bolt-foundry"}
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(RESULTS / "repository-desktop.png"), full_page=True)
+
+        page.locator("#repository-button").click()
+        page.locator("#all-repositories").click()
+        expect(page.locator("#play")).to_be_enabled(timeout=60000)
+        expect(page.locator("#repository-name")).to_have_text("All repositories")
+        expect(page.locator("#weight-value")).to_have_text("0.60")
+        expect(page.locator("#kappa-value")).to_have_text("0.25")
+        page.locator("#repository-button").click()
+        page.locator("#repository-search").fill("bolt-foundry/bolt-foundry")
+        repository.click()
+        expect(page.locator("#play")).to_be_enabled(timeout=60000)
+        expect(page.locator("#weight-value")).to_have_text("0.85")
+        expect(page.locator("#kappa-value")).to_have_text("0.40")
+        expect(page.locator("#notice")).to_contain_text("Opened from local cache")
+        page.locator("#repository-button").click()
+        page.locator("#all-repositories").click()
+        expect(page.locator("#play")).to_be_enabled(timeout=60000)
+
         # Load the latest release through the same controls used in a classroom.
         page.locator("#data-button").click()
         page.locator("#source").select_option("latest")
@@ -111,6 +159,12 @@ def main():
         page.locator("#data-button").click()
         expect(page.locator("#data-dialog")).to_be_visible()
         assert page.locator("#data-dialog").bounding_box()["width"] < 390
+        page.keyboard.press("Escape")
+        page.locator("#repository-button").click()
+        expect(page.locator("#repository-dialog")).to_be_visible()
+        expect(page.locator(".repository-list button").first).to_be_visible(timeout=180000)
+        assert page.locator("#repository-dialog").bounding_box()["width"] < 390
+        page.screenshot(path=str(RESULTS / "repository-mobile.png"))
         page.keyboard.press("Escape")
         browser.close()
     assert not errors, errors

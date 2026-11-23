@@ -56,6 +56,23 @@
         </button>
       </section>
 
+      <section class="repository-toolbar" aria-label="Repository model">
+        <div>
+          <span class="eyebrow">REPOSITORY</span
+          ><button
+            class="button secondary"
+            id="repository-button"
+            aria-haspopup="dialog"
+            disabled
+          >
+            <span id="repository-name">All repositories</span
+            ><span aria-hidden="true">⌄</span>
+          </button>
+        </div>
+        <p id="repository-context">
+          Choose a repository to replay and tune its model.
+        </p>
+      </section>
       <div id="notice" class="notice" role="status" hidden></div>
       <section class="stats" aria-label="Replay statistics">
         <article class="stat">
@@ -221,6 +238,7 @@
             <div>
               <p class="eyebrow">TUNE THE FRAMEWORK</p>
               <h2 id="parameters-title">Model parameters</h2>
+              <p id="model-scope" class="model-scope">All repositories</p>
             </div>
             <button class="text-button reset-link" id="defaults">Reset</button>
           </div>
@@ -378,6 +396,50 @@
       </footer>
     </main>
 
+    <dialog id="repository-dialog" aria-labelledby="repository-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">SELECT A REPOSITORY</p>
+          <h2 id="repository-title">Repository model</h2>
+        </div>
+        <button
+          class="icon-button close"
+          aria-label="Close repository selection"
+        >
+          ×
+        </button>
+      </div>
+      <label for="repository-search"
+        >Find a repository in this AIDev release</label
+      >
+      <input
+        type="search"
+        id="repository-search"
+        placeholder="Search owner or repository name"
+        autocomplete="off"
+      />
+      <button
+        class="repository-choice all-repositories"
+        id="all-repositories"
+        data-repository=""
+      >
+        All repositories <span>Combined model</span>
+      </button>
+      <p id="repository-results-status" role="status" class="help"></p>
+      <ul class="repository-list" id="repository-list"></ul>
+      <div class="repository-pages">
+        <button class="text-button" id="repository-previous" disabled>
+          ← Previous</button
+        ><span class="muted" id="repository-range"></span
+        ><button class="text-button" id="repository-next" disabled>
+          Next →
+        </button>
+      </div>
+      <button class="text-button" id="repository-retry" hidden>
+        Retry loading repositories
+      </button>
+    </dialog>
+
     <dialog id="data-dialog" aria-labelledby="data-title">
       <div class="dialog-head">
         <div>
@@ -415,7 +477,8 @@
         </div>
         <p class="help">
           Windows follow Parquet storage order, then replay by creation time.
-          Each window is a subset of the selected release.
+          Starting rows apply within the selected repository, or the whole
+          release when All repositories is selected.
         </p>
         <div id="data-provenance" class="provenance">No window loaded.</div>
         <div class="dialog-actions">
@@ -464,6 +527,12 @@
           <p id="indicators"></p>
         </details>
         <h3>Execution cost</h3>
+        <p>
+          Choose a repository above the simulator to load its PRs and calculate
+          its model. The searchable list covers the selected release. All
+          repositories combines the release. Parameter settings are retained
+          separately for each repository and release during this session.
+        </p>
         <p>
           C<sub>exec</sub> = 0.5 Ĉ<sub>time</sub> + 0.5 Ŵ<sub>time</sub>. Effort
           is trivial (0.25), focused (0.55), or complex (0.80). This simulator

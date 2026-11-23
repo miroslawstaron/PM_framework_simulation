@@ -21,6 +21,8 @@ const state = {
   parameters: { ...DEFAULTS },
   scope: "all",
   agent: "all",
+  repository: null,
+  modelSettings: new Map(),
   page: 0,
 };
 const number = (value) => Number(value).toFixed(3);
@@ -60,14 +62,14 @@ async function api(url, options) {
   return payload;
 }
 
-function notice(message, error = false) {
+function notice(message, error = false, retryAction = loadWindow) {
   $("notice").hidden = !message;
   $("notice").classList.toggle("error", error);
   $("notice").textContent = message;
   if (error) {
     const retry = document.createElement("button");
     retry.textContent = "Retry download";
-    retry.addEventListener("click", loadWindow);
+    retry.addEventListener("click", retryAction);
     $("notice").append(retry);
   }
 }
@@ -97,7 +99,11 @@ async function refreshCatalog() {
   }
 }
 
-async function loadWindow(event) {
+async function loadWindow(
+  event,
+  repository = state.repository,
+  selectedSource = null,
+) {
   event?.preventDefault();
   if (state.busy || !state.catalog) return;
   if (!$("data-form").reportValidity()) return;
@@ -106,9 +112,9 @@ async function loadWindow(event) {
   for (const id of ["load", "source", "offset", "limit", "refresh"])
     $(id).disabled = true;
   $("data-dialog").close();
-  const source = state.catalog.sources.find(
-    (item) => item.id === $("source").value,
-  );
+  const source =
+    selectedSource ||
+    state.catalog.sources.find((item) => item.id === $("source").value);
   notice(
     `Loading ${source.label}. Downloading and caching the selected PR window. The first download may take a minute…`,
   );
@@ -121,6 +127,7 @@ async function loadWindow(event) {
         revision: source.revision,
         offset: Number($("offset").value),
         limit: Number($("limit").value),
+        repository,
       }),
     });
     let result;
@@ -129,7 +136,13 @@ async function loadWindow(event) {
       result = await api(`/api/windows/${job.job_id}`);
     } while (result.status === "loading");
     if (result.status === "error") throw new Error(result.message);
+    if (state.payload) {
+      state.modelSettings.set(modelKey(), { ...state.parameters });
+    }
     state.payload = { ...result.data, label: source.label };
+    state.repository = repository;
+    state.parameters = { ...(state.modelSettings.get(modelKey()) || DEFAULTS) };
+    syncParameterInputs();
     state.prepared = prepare(result.data.rows);
     state.scope = "all";
     state.agent = "all";
@@ -144,21 +157,89 @@ async function loadWindow(event) {
     state.cursor = Math.min(4, state.records.length);
     state.page = 0;
     const end = result.data.offset + result.data.rows.length;
+    const matched = result.data.matched_total ?? result.data.total;
+    const rowLabel = repository ? `${repository} rows` : "source rows";
     notice(
       result.data.rows.length
-        ? `${result.data.cached ? "Opened from local cache" : "Downloaded and cached"} · ${integer(result.data.rows.length)} real PRs · source rows ${integer(result.data.offset)}–${integer(end - 1)} of ${integer(result.data.total)}. Four-stage preview ready.`
-        : `No PRs at starting row ${integer(result.data.offset)}. This release contains ${integer(result.data.total)} rows. Choose a lower starting row.`,
+        ? `${result.data.cached ? "Opened from local cache" : "Downloaded and cached"} · ${integer(result.data.rows.length)} real PRs · ${rowLabel} ${integer(result.data.offset)}–${integer(end - 1)} of ${integer(matched)}. Four-stage preview ready.`
+        : `No PRs at starting row ${integer(result.data.offset)}. ${repository || "This release"} contains ${integer(matched)} PRs. Choose another repository or starting row.`,
     );
     $("data-provenance").innerHTML =
-      `<b>${escape(source.label)}</b> · ${integer(result.data.total)} source PRs<code>${escape(result.data.revision)}</code>Rows ${integer(result.data.offset)}–${integer(Math.max(result.data.offset, end - 1))} · ${integer(result.data.rows.length)} cached records<br>Downloaded ${escape(new Date(result.data.downloaded_at).toLocaleString())}<br>AIDev by Hao Li and collaborators · CC BY 4.0`;
+      `<b>${escape(source.label)}</b> · ${integer(result.data.total)} source PRs<code>${escape(result.data.revision)}</code>${escape(repository || "All repositories")} · ${integer(matched)} matching PRs<br>Rows ${integer(result.data.offset)}–${integer(Math.max(result.data.offset, end - 1))} · ${integer(result.data.rows.length)} cached records<br>Downloaded ${escape(new Date(result.data.downloaded_at).toLocaleString())}<br>AIDev by Hao Li and collaborators · CC BY 4.0`;
   } catch (error) {
-    notice(error.message, true);
+    notice(error.message, true, () => loadWindow(null, repository, source));
   } finally {
     state.busy = false;
     for (const id of ["load", "source", "offset", "limit", "refresh"])
       $(id).disabled = false;
     render();
   }
+}
+
+function modelKey() {
+  return `${state.payload.revision}:${(state.repository || "all").toLowerCase()}`;
+}
+
+function syncParameterInputs() {
+  $("weight").value = state.parameters.governanceWeight;
+  $("kappa").value = state.parameters.kappa;
+  $("threshold").value = state.parameters.threshold;
+  $("gate").checked = state.parameters.gate;
+}
+
+let repositoryPage = 0;
+let repositorySearchTimer;
+let repositoryRequest = 0;
+
+async function searchRepositories() {
+  const request = ++repositoryRequest;
+  const revision = state.payload.revision;
+  $("repository-results-status").textContent =
+    "Loading repositories. The first load downloads and caches the release’s repository list…";
+  $("repository-list").replaceChildren();
+  $("repository-retry").hidden = true;
+  $("repository-range").textContent = "";
+  $("repository-previous").disabled = true;
+  $("repository-next").disabled = true;
+  const parameters = new URLSearchParams({
+    revision,
+    query: $("repository-search").value,
+    offset: repositoryPage * 50,
+  });
+  try {
+    const result = await api(`/api/repositories?${parameters}`);
+    if (request !== repositoryRequest || revision !== state.payload.revision)
+      return;
+    $("repository-results-status").textContent = result.total
+      ? `${integer(result.total)} matching repositories in ${state.payload.label}`
+      : "No repositories match this search.";
+    $("repository-list").innerHTML = result.repositories
+      .map(
+        (name) =>
+          `<li><button class="repository-choice" data-repository="${escape(name)}" aria-pressed="${state.repository?.toLowerCase() === name.toLowerCase()}">${escape(name)}</button></li>`,
+      )
+      .join("");
+    $("repository-range").textContent = result.total
+      ? `${integer(result.offset + 1)}–${integer(result.offset + result.repositories.length)} of ${integer(result.total)}`
+      : "0 results";
+    $("repository-previous").disabled = result.offset === 0;
+    $("repository-next").disabled =
+      result.offset + result.limit >= result.total;
+  } catch (error) {
+    if (request !== repositoryRequest) return;
+    $("repository-results-status").textContent = error.message;
+    $("repository-retry").hidden = false;
+  }
+}
+
+function selectRepository(repository) {
+  const source = {
+    revision: state.payload.revision,
+    label: state.payload.label,
+  };
+  $("repository-dialog").close();
+  $("offset").value = 0;
+  loadWindow(null, repository || null, source);
 }
 
 function rescore() {
@@ -229,6 +310,15 @@ function card(record, stage) {
 function render() {
   const seen = state.records.slice(0, state.cursor);
   const summary = summarize(seen);
+  const repositoryLabel = state.repository || "All repositories";
+  $("repository-name").textContent = repositoryLabel;
+  $("model-scope").textContent = repositoryLabel;
+  $("model-scope").title = repositoryLabel;
+  $("repository-button").disabled = state.busy || !state.payload;
+  $("all-repositories").setAttribute("aria-pressed", String(!state.repository));
+  $("repository-context").textContent = state.payload
+    ? `${integer(state.payload.matched_total ?? state.payload.total)} ${state.repository ? "repository" : "release"} PRs · ${integer(state.payload.rows.length)} loaded · Model settings retained per repository in this session`
+    : "Choose a repository to replay and tune its model.";
   $("stat-replayed").innerHTML =
     `${integer(state.cursor)} <small>/ ${integer(state.records.length)}</small>`;
   $("stat-control").textContent = integer(summary.control);
@@ -421,6 +511,7 @@ function exportScores() {
     "number",
     "title",
     "html_url",
+    "repo_url",
     "agent",
     "created_at",
     "scope",
@@ -435,6 +526,7 @@ function exportScores() {
     "revision",
     "offset",
     "window_limit",
+    "model_repository",
     "governance_weight",
     "kappa",
     "approval_gate",
@@ -452,6 +544,7 @@ function exportScores() {
       revision: state.payload.revision,
       offset: state.payload.offset,
       window_limit: state.payload.limit,
+      model_repository: state.repository || "all",
       governance_weight: state.parameters.governanceWeight,
       kappa: state.parameters.kappa,
       approval_gate: state.parameters.gate,
@@ -508,10 +601,7 @@ for (const [id, parameter] of [
 }
 $("defaults").addEventListener("click", () => {
   state.parameters = { ...DEFAULTS };
-  $("weight").value = DEFAULTS.governanceWeight;
-  $("kappa").value = DEFAULTS.kappa;
-  $("threshold").value = DEFAULTS.threshold;
-  $("gate").checked = DEFAULTS.gate;
+  syncParameterInputs();
   rescore();
   render();
 });
@@ -538,7 +628,33 @@ $("export").addEventListener("click", exportScores);
 document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-pr]");
   if (button) openPR(Number(button.dataset.pr));
+  const repository = event.target.closest("[data-repository]");
+  if (repository) selectRepository(repository.dataset.repository);
 });
+$("repository-button").addEventListener("click", () => {
+  pause();
+  render();
+  repositoryPage = 0;
+  $("repository-search").value = "";
+  $("repository-dialog").showModal();
+  $("repository-search").focus();
+  searchRepositories();
+});
+$("repository-search").addEventListener("input", () => {
+  clearTimeout(repositorySearchTimer);
+  repositoryRequest++;
+  repositoryPage = 0;
+  repositorySearchTimer = setTimeout(searchRepositories, 250);
+});
+$("repository-previous").addEventListener("click", () => {
+  repositoryPage--;
+  searchRepositories();
+});
+$("repository-next").addEventListener("click", () => {
+  repositoryPage++;
+  searchRepositories();
+});
+$("repository-retry").addEventListener("click", searchRepositories);
 for (const id of ["method-button", "explain-button"])
   $(id).addEventListener("click", () => $("method-dialog").showModal());
 $("data-button").addEventListener("click", () => $("data-dialog").showModal());

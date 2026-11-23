@@ -19,6 +19,7 @@ PAPER_SHA = "3ca0045773097b138b064550dfd6e72229f40bee"
 DATASET = "hao-li/AIDev"
 API = f"https://huggingface.co/api/datasets/{DATASET}"
 KNOWN_LATEST = "b8dc67df93e7c11f6f20c84129db7232eb1ec253"
+REPOSITORY_PATTERN = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
 def session():
@@ -34,9 +35,11 @@ class DataStore:
         self.cache = Path(cache_dir or ROOT / ".cache")
         self.cache.mkdir(parents=True, exist_ok=True)
         self.download_lock = threading.Lock()
+        self.repository_lock = threading.Lock()
         with self.connection() as db:
             db.execute("CREATE TABLE IF NOT EXISTS windows (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS repositories (revision TEXT, name TEXT COLLATE NOCASE, PRIMARY KEY (revision, name))")
 
     @contextmanager
     def connection(self):
@@ -80,10 +83,45 @@ class DataStore:
         self.put("metadata", "catalog", catalog)
         return catalog
 
-    def load(self, revision, offset, limit):
+    def repositories(self, revision, query="", offset=0, limit=50):
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Select a pinned release from the dataset catalog.")
-        key = hashlib.sha256(f"{revision}:{offset}:{limit}".encode()).hexdigest()
+        marker = f"repositories:{revision}"
+        with self.repository_lock:
+            if not self.get("metadata", marker):
+                names = self.download_repositories(revision)
+                # Commit the complete index and completion marker together so an
+                # interrupted download can be retried without a partial catalog.
+                with self.connection() as db:
+                    db.executemany("INSERT OR IGNORE INTO repositories VALUES (?, ?)",
+                                   [(revision, name) for name in names])
+                    db.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", [marker, "true"])
+        with self.connection() as db:
+            parameters = [revision, query.strip().lower()]
+            where = "revision = ? AND instr(lower(name), ?) > 0"
+            total = db.execute(f"SELECT count(*) FROM repositories WHERE {where}", parameters).fetchone()[0]
+            rows = db.execute(f"SELECT name FROM repositories WHERE {where} ORDER BY name LIMIT ? OFFSET ?",
+                              [*parameters, limit, offset]).fetchall()
+        return {"repositories": [row[0] for row in rows], "total": total,
+                "offset": offset, "limit": limit, "revision": revision}
+
+    def download_repositories(self, revision):
+        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_repository.parquet"
+        with self.remote_connection() as db:
+            rows = db.execute("SELECT DISTINCT full_name FROM read_parquet(?) WHERE full_name IS NOT NULL", [url]).fetchall()
+        return [row[0] for row in rows if re.fullmatch(REPOSITORY_PATTERN, row[0])]
+
+    def load(self, revision, offset, limit, repository=None):
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Select a pinned release from the dataset catalog.")
+        if repository is not None:
+            if not re.fullmatch(REPOSITORY_PATTERN, repository):
+                raise ValueError("Choose a repository in owner/name format.")
+            repository = repository.lower()
+        identity = f"{revision}:{offset}:{limit}"
+        if repository:
+            identity += f":{repository}"
+        key = hashlib.sha256(identity.encode()).hexdigest()
         cached = self.get("windows", key)
         if cached:
             return {**cached, "cached": True}
@@ -92,12 +130,12 @@ class DataStore:
             cached = self.get("windows", key)
             if cached:
                 return {**cached, "cached": True}
-            payload = self.download(revision, offset, limit)
+            payload = self.download(revision, offset, limit, repository)
             self.put("windows", key, payload)
             return {**payload, "cached": False}
 
-    def download(self, revision, offset, limit):
-        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet"
+    @contextmanager
+    def remote_connection(self):
         extension_dir = (self.cache / "duckdb").as_posix().replace("'", "''")
         with duckdb.connect() as db:
             db.execute(f"SET extension_directory = '{extension_dir}'")
@@ -105,10 +143,22 @@ class DataStore:
             db.execute("LOAD httpfs")
             db.execute("SET http_timeout = 60")
             db.execute("SET threads = 2")
+            yield db
+
+    def download(self, revision, offset, limit, repository=None):
+        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{revision}/all_pull_request.parquet"
+        with self.remote_connection() as db:
             total = db.execute("SELECT num_rows FROM parquet_file_metadata(?)", [url]).fetchone()[0]
+            where = " WHERE lower(repo_url) = ?" if repository else ""
+            parameters = [url]
+            if repository:
+                parameters.append(f"https://api.github.com/repos/{repository}")
+            matched_total = total
+            if repository:
+                matched_total = db.execute(f"SELECT count(*) FROM read_parquet(?){where}", parameters).fetchone()[0]
             # Slice storage order before sorting in the browser. LIMIT pushdown keeps
             # the multi-million-row release practical for a classroom demonstration.
-            result = db.execute("SELECT * FROM read_parquet(?) LIMIT ? OFFSET ?", [url, limit, offset])
+            result = db.execute(f"SELECT * FROM read_parquet(?){where} LIMIT ? OFFSET ?", [*parameters, limit, offset])
             names = [column[0] for column in result.description]
             rows = [dict(zip(names, row)) for row in result.fetchall()]
         required = {"id", "title", "body", "agent", "created_at", "state", "merged_at", "closed_at"}
@@ -118,5 +168,6 @@ class DataStore:
         fields = required | {"number", "html_url", "repo_url"}
         records = [{key: value for key, value in row.items() if key in fields} for row in rows]
         return {"revision": revision, "offset": offset, "limit": limit, "total": total,
+                "repository": repository, "matched_total": matched_total,
                 "rows": records, "dataset": DATASET, "url": url, "license": "CC-BY-4.0",
                 "downloaded_at": datetime.now(timezone.utc).isoformat()}

@@ -20,9 +20,15 @@ Open http://127.0.0.1:8000. The first 200 PRs from the paper release load automa
 
 The right-hand parameters adjust governance weight, the structural premium, and the simulated approval policy. Parameter changes recalculate the current replay. The complementary execution weight keeps weights normalized. The chart compares accumulated governance exposure from observed merges with exposure admitted by the simulated policy. Human-review holds withhold exposure until approval. The simulation does not predict whether a reviewer will approve a held PR.
 
-Filter the loaded window by authority or agent. Changing filters restarts replay. Export scores downloads a CSV containing the replayed PRs, source revision, window boundaries, flags, and model settings. CSV values are protected against spreadsheet formula execution.
+Choose **All repositories** above the statistics to open the searchable repository list for the selected release. Search by owner or repository name, browse the pages, and select a repository to load its PRs from across that release. **All repositories** provides the combined model. Selecting a repository starts at its first matching PR window. The selected repository applies to the pipeline, latency normalization, statistics, exposure chart, ledger, and score export. Windows and the repository index are cached for offline reuse. The first repository lookup needs internet access to download the release's repository metadata.
+
+Model parameters are retained separately for each repository and release while the page is open. Returning to a repository restores its weights, structural premium, and approval settings. Reset applies to the current model. Reloading the page restores default settings. Normalization uses the selected repository's loaded PR window. Choosing All repositories restores combined-window normalization.
+
+Filter the loaded window by authority or agent. Changing filters restarts replay. Export scores downloads a CSV containing the replayed PRs, repository URLs, model repository, source revision, window boundaries, flags, and model settings. CSV values are protected against spreadsheet formula execution.
 
 ## Data releases and caching
+
+The repository list comes from `all_repository.parquet` for the chosen immutable release and is searched with case-insensitive, paginated queries against a local SQLite index. Repository PR windows apply the repository filter before pagination. Starting row zero therefore means the first matching PR for the selected repository. Window totals show both the release population and the matching repository population.
 
 Use **Dataset & cache** to choose a release, a zero-based starting row, and 200–2,000 PRs. **Check for releases** queries Hugging Face for new tags and resolves the current main revision. The catalog and downloads are persisted in `.cache/aidev.sqlite3`. Exact repeat windows reopen offline. New windows require access to Hugging Face and the DuckDB extension service on their first use. Proxy and TLS configuration follow DuckDB and Requests defaults.
 
@@ -65,7 +71,7 @@ node --test tests/model.test.js
 .\.venv\Scripts\python tests/browser_smoke.py
 ```
 
-Model tests cover the classifier, lifecycle flags, normalization, equation values, weight endpoints, clamping, and simulated exposure. Server tests cover cache persistence, concurrent downloads, recovery, request validation, and static file boundaries. Browser checks cover replay controls, tuning, detail dialogs, filters, CSV export, release switching, and desktop/mobile layouts.
+Model tests cover the classifier, lifecycle flags, normalization, equation values, weight endpoints, clamping, and simulated exposure. Server tests cover cache persistence, concurrent downloads, recovery, repository search and pagination, per-repository cache isolation, filtering before PR pagination, request validation, and static file boundaries. Browser checks cover replay controls, tuning, detail dialogs, filters, repository selection and model settings, CSV export, release switching, and desktop/mobile layouts.
 
 ## Design, attribution and licenses
 
