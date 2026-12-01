@@ -8,7 +8,14 @@ A visual teaching simulator for Miroslaw Staron's **Who Changed the AI Agent’s
 
 Requires Python 3.11 or later, a modern browser, and internet access for the first download of each data window. Node.js 20 or later runs the model tests.
 
-On Windows, double-click **start_simulation.bat**, or run it from PowerShell.
+Clone this repository and open its folder.
+
+```sh
+git clone https://github.com/miroslawstaron/PM_framework_simulation.git
+cd PM_framework_simulation
+```
+
+On Windows, double-click [start_simulation.bat](start_simulation.bat), or run it from PowerShell.
 
 ```powershell
 .\start_simulation.bat
@@ -16,10 +23,10 @@ On Windows, double-click **start_simulation.bat**, or run it from PowerShell.
 
 The launcher creates `.venv` as needed, installs the requirements, starts the local server, and opens the simulator in your browser once it is ready. Keep its terminal window open and press Ctrl+C to stop. Subsequent launches reuse the prepared environment and cached data. Starting it again opens the existing simulator when it is already running on the selected port.
 
-The Python entry point also supports macOS and Linux.
+On macOS or Linux, start the Python launcher from the repository folder.
 
 ```sh
-python start_simulation.py
+python3 start_simulation.py
 ```
 
 Use `--port 8001` to choose another port or `--no-browser` to start without opening a browser tab. Both launchers accept these options.
